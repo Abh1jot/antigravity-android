@@ -7,6 +7,10 @@ import android.util.Log;
 import com.agy.runtime.RuntimeManager;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /** Builds the environment for the glibc core child process. */
@@ -57,9 +61,7 @@ public final class CoreEnvironment {
         File prefix = new File(files, com.agy.install.EnvPaths.PREFIX_DIR);
         File prefixCert = new File(prefix, "etc/tls/cert.pem");
         File certFile = prefixCert.isFile() ? prefixCert : rm.getCertFile();
-        env.put("SSL_CERT_FILE", certFile.getAbsolutePath());
-        env.put("CURL_CA_BUNDLE", certFile.getAbsolutePath());
-        env.put("GIT_SSL_CAINFO", certFile.getAbsolutePath());
+        applyTlsEnv(env, certFile, appCtx.getCacheDir());
         File opensslConf = new File(prefix, "etc/tls/openssl.cnf");
         if (opensslConf.isFile()) {
             env.put("OPENSSL_CONF", opensslConf.getAbsolutePath());
@@ -293,5 +295,101 @@ public final class CoreEnvironment {
         }
         sCpuFeatures = new CpuFeatures(false, false, false, false, false, false, true);
         return sCpuFeatures;
+    }
+
+    /**
+     * Populates TLS CA environment variables, combining {@code baseCert} with any
+     * runtime proxy CA in {@code NODE_EXTRA_CA_CERTS} or {@code REQUESTS_CA_BUNDLE}
+     * so direct and proxied HTTPS tools both verify cleanly.
+     */
+    public static void applyTlsEnv(Map<String, String> env, File baseCert, File tmpDir) {
+        String basePath = baseCert.getAbsolutePath();
+        File combined = new File(tmpDir, "agy-ca-bundle.pem");
+        String extra = env.get("NODE_EXTRA_CA_CERTS");
+        if (extra == null || extra.isEmpty()) {
+            extra = env.get("REQUESTS_CA_BUNDLE");
+        }
+        String chosen = basePath;
+        if (extra != null && !extra.isEmpty()
+                && !extra.equals(basePath)
+                && !extra.equals(combined.getAbsolutePath())) {
+            File extraFile = new File(extra);
+            if (extraFile.isFile() && extraFile.canRead()) {
+                chosen = buildCombinedCaBundle(baseCert, extraFile, combined, tmpDir);
+                env.put("REQUESTS_CA_BUNDLE", chosen);
+                env.put("PIP_CERT", chosen);
+                env.put("AWS_CA_BUNDLE", chosen);
+                env.put("GRPC_DEFAULT_SSL_ROOTS_FILE_PATH", chosen);
+                env.put("npm_config_cafile", chosen);
+            }
+        }
+        env.put("SSL_CERT_FILE", chosen);
+        env.put("CURL_CA_BUNDLE", chosen);
+        env.put("GIT_SSL_CAINFO", chosen);
+    }
+
+    private static String buildCombinedCaBundle(
+            File baseCert, File extraCert, File combined, File tmpDir) {
+        if (!baseCert.isFile() || !baseCert.canRead()) {
+            return extraCert.getAbsolutePath();
+        }
+        String stampKey = baseCert.getAbsolutePath() + ":" + extraCert.getAbsolutePath();
+        File stamp = new File(tmpDir, "agy-ca-bundle.src");
+        if (combined.isFile() && combined.length() > 0 && stampKey.equals(readSmallText(stamp))) {
+            return combined.getAbsolutePath();
+        }
+        File tmp = new File(tmpDir, "agy-ca-bundle.pem.tmp");
+        try {
+            if (!tmpDir.exists()) {
+                tmpDir.mkdirs();
+            }
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                copyFileBytes(baseCert, out);
+                out.write('\n');
+                copyFileBytes(extraCert, out);
+            }
+            if (tmp.renameTo(combined)) {
+                try (FileOutputStream sout = new FileOutputStream(stamp)) {
+                    sout.write(stampKey.getBytes(StandardCharsets.UTF_8));
+                } catch (IOException ignored) {
+                    // Best-effort cache stamp.
+                }
+                return combined.getAbsolutePath();
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "failed to build combined CA bundle: " + e.getMessage());
+        }
+        tmp.delete();
+        return extraCert.getAbsolutePath();
+    }
+
+    private static void copyFileBytes(File src, FileOutputStream out) throws IOException {
+        byte[] buf = new byte[8192];
+        try (FileInputStream in = new FileInputStream(src)) {
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+        }
+    }
+
+    private static String readSmallText(File file) {
+        if (!file.isFile() || file.length() > 4096) {
+            return null;
+        }
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] data = new byte[(int) file.length()];
+            int read = 0;
+            while (read < data.length) {
+                int n = in.read(data, read, data.length - read);
+                if (n < 0) {
+                    break;
+                }
+                read += n;
+            }
+            return new String(data, 0, read, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return null;
+        }
     }
 }

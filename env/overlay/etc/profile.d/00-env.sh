@@ -18,9 +18,41 @@ if [ -z "${AGY_APPLICATION_ID:-}" ]; then
     unset _agy_pkg_dir
 fi
 export AGY_APPLICATION_ID
-export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
-export CURL_CA_BUNDLE="$PREFIX/etc/tls/cert.pem"
-export GIT_SSL_CAINFO="$PREFIX/etc/tls/cert.pem"
+_agy_ca_base="$PREFIX/etc/tls/cert.pem"
+_agy_ca_dir="${TMPDIR:-$PREFIX/tmp}"
+_agy_ca_combined="$_agy_ca_dir/agy-ca-bundle.pem"
+_agy_ca_extra="${NODE_EXTRA_CA_CERTS:-${REQUESTS_CA_BUNDLE:-}}"
+_agy_ca_bundle="$_agy_ca_base"
+if [ -n "$_agy_ca_extra" ] && [ -r "$_agy_ca_extra" ] && [ "$_agy_ca_extra" != "$_agy_ca_base" ] && [ "$_agy_ca_extra" != "$_agy_ca_combined" ]; then
+    if [ -r "$_agy_ca_base" ]; then
+        mkdir -p "$_agy_ca_dir" 2>/dev/null || true
+        _agy_ca_stamp="$_agy_ca_dir/agy-ca-bundle.src"
+        if [ ! -s "$_agy_ca_combined" ] || [ "$(cat "$_agy_ca_stamp" 2>/dev/null)" != "$_agy_ca_base:$_agy_ca_extra" ]; then
+            if { cat "$_agy_ca_base"; printf '\n'; cat "$_agy_ca_extra"; } > "$_agy_ca_combined.tmp" 2>/dev/null; then
+                mv -f "$_agy_ca_combined.tmp" "$_agy_ca_combined"
+                printf '%s' "$_agy_ca_base:$_agy_ca_extra" > "$_agy_ca_stamp" 2>/dev/null || true
+            else
+                rm -f "$_agy_ca_combined.tmp" 2>/dev/null || true
+            fi
+        fi
+        if [ -s "$_agy_ca_combined" ]; then
+            _agy_ca_bundle="$_agy_ca_combined"
+        else
+            _agy_ca_bundle="$_agy_ca_extra"
+        fi
+    else
+        _agy_ca_bundle="$_agy_ca_extra"
+    fi
+    export REQUESTS_CA_BUNDLE="$_agy_ca_bundle"
+    export PIP_CERT="$_agy_ca_bundle"
+    export AWS_CA_BUNDLE="$_agy_ca_bundle"
+    export GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="$_agy_ca_bundle"
+    export npm_config_cafile="$_agy_ca_bundle"
+fi
+export SSL_CERT_FILE="$_agy_ca_bundle"
+export CURL_CA_BUNDLE="$_agy_ca_bundle"
+export GIT_SSL_CAINFO="$_agy_ca_bundle"
+unset _agy_ca_base _agy_ca_dir _agy_ca_combined _agy_ca_extra _agy_ca_bundle _agy_ca_stamp
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_ATTR_NOSYSTEM=1
 export GIT_TEMPLATE_DIR="$PREFIX/share/git-core/templates"

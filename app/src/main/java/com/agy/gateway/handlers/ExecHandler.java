@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Log;
 
 import com.agy.BuildConfig;
+import com.agy.core.CoreEnvironment;
 import com.agy.log.CommandHistory;
 import com.agy.log.CommandRecord;
 import com.agy.log.LogRingBuffer;
@@ -104,9 +105,10 @@ public final class ExecHandler {
                 pb.environment().put("LD_LIBRARY_PATH", prefix + "/lib");
                 pb.environment().put("TERMINFO", prefix + "/share/terminfo");
                 pb.environment().put("OPENSSL_CONF", prefix + "/etc/tls/openssl.cnf");
-                pb.environment().put("SSL_CERT_FILE", prefix + "/etc/tls/cert.pem");
-                pb.environment().put("CURL_CA_BUNDLE", prefix + "/etc/tls/cert.pem");
-                pb.environment().put("GIT_SSL_CAINFO", prefix + "/etc/tls/cert.pem");
+                CoreEnvironment.applyTlsEnv(
+                        pb.environment(),
+                        new File(prefix, "etc/tls/cert.pem"),
+                        context.getCacheDir());
                 pb.environment().put("GIT_CONFIG_NOSYSTEM", "1");
                 pb.environment().put("GIT_ATTR_NOSYSTEM", "1");
             }

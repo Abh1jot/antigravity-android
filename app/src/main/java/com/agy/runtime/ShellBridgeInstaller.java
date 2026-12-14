@@ -269,9 +269,7 @@ public final class ShellBridgeInstaller {
         sb.append("export TERM=\"xterm-256color\"\n");
         sb.append("export TERMINFO=\"$PREFIX/share/terminfo\"\n");
         sb.append("export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
-        sb.append("export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("export GIT_SSL_CAINFO=\"$PREFIX/etc/tls/cert.pem\"\n");
+        appendTlsEnv(sb);
         sb.append("export GIT_CONFIG_NOSYSTEM=1\n");
         sb.append("export GIT_ATTR_NOSYSTEM=1\n");
         sb.append("export GIT_TEMPLATE_DIR=\"$PREFIX/share/git-core/templates\"\n");
@@ -284,6 +282,50 @@ public final class ShellBridgeInstaller {
         sb.append("  exit 127\n");
         sb.append("fi\n");
         writeScript(bridge, sb.toString());
+    }
+
+    /**
+     * Emits POSIX sh logic that builds a combined CA bundle (system cert.pem +
+     * runtime proxy CA when NODE_EXTRA_CA_CERTS/REQUESTS_CA_BUNDLE is set) so
+     * Go (gh), curl, git, Python, gRPC, AWS, and npm all trust both direct and
+     * proxied TLS connections.
+     */
+    private static void appendTlsEnv(StringBuilder sb) {
+        sb.append("_agy_ca_base=\"$PREFIX/etc/tls/cert.pem\"\n");
+        sb.append("_agy_ca_dir=\"${TMPDIR:-$PREFIX/tmp}\"\n");
+        sb.append("_agy_ca_combined=\"$_agy_ca_dir/agy-ca-bundle.pem\"\n");
+        sb.append("_agy_ca_extra=\"${NODE_EXTRA_CA_CERTS:-${REQUESTS_CA_BUNDLE:-}}\"\n");
+        sb.append("_agy_ca_bundle=\"$_agy_ca_base\"\n");
+        sb.append("if [ -n \"$_agy_ca_extra\" ] && [ -r \"$_agy_ca_extra\" ] && [ \"$_agy_ca_extra\" != \"$_agy_ca_base\" ] && [ \"$_agy_ca_extra\" != \"$_agy_ca_combined\" ]; then\n");
+        sb.append("  if [ -r \"$_agy_ca_base\" ]; then\n");
+        sb.append("    mkdir -p \"$_agy_ca_dir\" 2>/dev/null || true\n");
+        sb.append("    _agy_ca_stamp=\"$_agy_ca_dir/agy-ca-bundle.src\"\n");
+        sb.append("    if [ ! -s \"$_agy_ca_combined\" ] || [ \"$(cat \"$_agy_ca_stamp\" 2>/dev/null)\" != \"$_agy_ca_base:$_agy_ca_extra\" ]; then\n");
+        sb.append("      if { cat \"$_agy_ca_base\"; printf '\\n'; cat \"$_agy_ca_extra\"; } > \"$_agy_ca_combined.tmp\" 2>/dev/null; then\n");
+        sb.append("        mv -f \"$_agy_ca_combined.tmp\" \"$_agy_ca_combined\"\n");
+        sb.append("        printf '%s' \"$_agy_ca_base:$_agy_ca_extra\" > \"$_agy_ca_stamp\" 2>/dev/null || true\n");
+        sb.append("      else\n");
+        sb.append("        rm -f \"$_agy_ca_combined.tmp\" 2>/dev/null || true\n");
+        sb.append("      fi\n");
+        sb.append("    fi\n");
+        sb.append("    if [ -s \"$_agy_ca_combined\" ]; then\n");
+        sb.append("      _agy_ca_bundle=\"$_agy_ca_combined\"\n");
+        sb.append("    else\n");
+        sb.append("      _agy_ca_bundle=\"$_agy_ca_extra\"\n");
+        sb.append("    fi\n");
+        sb.append("  else\n");
+        sb.append("    _agy_ca_bundle=\"$_agy_ca_extra\"\n");
+        sb.append("  fi\n");
+        sb.append("  export REQUESTS_CA_BUNDLE=\"$_agy_ca_bundle\"\n");
+        sb.append("  export PIP_CERT=\"$_agy_ca_bundle\"\n");
+        sb.append("  export AWS_CA_BUNDLE=\"$_agy_ca_bundle\"\n");
+        sb.append("  export GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=\"$_agy_ca_bundle\"\n");
+        sb.append("  export npm_config_cafile=\"$_agy_ca_bundle\"\n");
+        sb.append("fi\n");
+        sb.append("export SSL_CERT_FILE=\"$_agy_ca_bundle\"\n");
+        sb.append("export CURL_CA_BUNDLE=\"$_agy_ca_bundle\"\n");
+        sb.append("export GIT_SSL_CAINFO=\"$_agy_ca_bundle\"\n");
+        sb.append("unset _agy_ca_base _agy_ca_dir _agy_ca_combined _agy_ca_extra _agy_ca_bundle _agy_ca_stamp\n");
     }
 
     /**
@@ -306,9 +348,7 @@ public final class ShellBridgeInstaller {
         sb.append("export TERM=\"xterm-256color\"\n");
         sb.append("export TERMINFO=\"$PREFIX/share/terminfo\"\n");
         sb.append("export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
-        sb.append("export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("export GIT_SSL_CAINFO=\"$PREFIX/etc/tls/cert.pem\"\n");
+        appendTlsEnv(sb);
         sb.append("export GIT_CONFIG_NOSYSTEM=1\n");
         sb.append("export GIT_ATTR_NOSYSTEM=1\n");
         sb.append("export GIT_TEMPLATE_DIR=\"$PREFIX/share/git-core/templates\"\n");
