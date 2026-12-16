@@ -64,6 +64,7 @@ web/
 ├── audio_processor.js            # 16 kHz PCM AudioWorkletProcessor for voice streaming
 ├── antigravity-icon.png          # App icon asset
 ├── google_signin.svg             # Google sign-in button vector
+├── i18n/                         # Upstream locale message catalogs (en.json, etc.)
 ├── symbols-icons/                # Local Material Symbols icon cache
 ├── workers/                      # PDF.js worker integration
 │   ├── pdf.min.mjs               # PDF.js core library
@@ -129,7 +130,7 @@ web/
 ## 4. Upstream Bundle Patching (`patch_main.py`)
 
 [`patch_main.py`](patch_main.py) idempotently updates `web/generated/main.js`:
-1. **Desktop Mode Toggle:** Injects `useState`/`useCallback` hooks in Appearance settings bound to `window.Android.isDesktopMode()` and token-gated `window.Android.setDesktopMode(token, v)`, inserting a Desktop Mode `Switch` under `{label:"Theme"}`. Also upgrades legacy unauthenticated `setDesktopMode(v)` calls in patched bundles to include `window.__AG_NATIVE_BRIDGE_TOKEN__`.
+1. **Desktop Mode Toggle:** Injects `useState`/`useCallback` hooks in Appearance settings bound to `window.Android.isDesktopMode()` and token-gated `window.Android.setDesktopMode(token, v)`, inserting Desktop Mode and Interface Scale controls under `{label:"Theme"}` or the `screen:"Appearance"` component (`2.41.1+`). Also upgrades legacy unauthenticated `setDesktopMode(v)` calls in patched bundles to include `window.__AG_NATIVE_BRIDGE_TOKEN__`.
 2. **Scroll & Markdown Performance (Phase 2):**
    - Hoists `CustomMarkdown` (`pR`) static CSS blocks once into `document.head` (`style[data-agy="pr-markdown-styles"]`) and mounts `style[data-agy="pr-markdown-divider-styles"]` only when `ja` virtualized divider rules are needed, removing per-message `<style>` elements from `[data-markdown-root]`.
    - Optimizes `IIb()` with a `WeakMap` cache for `[data-turn-content="latest"]` and a distant-scroll fast path (`raw > max(2000, 2 * clientHeight)`), and coalesces `cQ` scroll-to-bottom button checks via `requestAnimationFrame`.
@@ -137,7 +138,8 @@ web/
 3. **Standalone & Mobile Feature Exposure:**
    - Unlocks `geminiApiKeys` (`Gj.Web` alongside `Gj.Electron`) and wires `window.Android.relaunchApp(token)` for the **Relaunch** button in **Settings > Models & Usage > API Keys**.
    - Enables `holidayFrost` (**Seasonal touches**), `diffComputation`, and `fileTokenization` on `Gj.Web.Mobile`.
-   - Enables `settingsSearch` across mobile/web and injects the `PEc` search combobox into the mobile Settings root screen (`UAc`).
+   - Enables `settingsSearch` across mobile/web and injects the `PEc` search combobox into the mobile Settings root screen (`text:"Settings"` or `isScreenVisible("Provide Feedback")` anchor).
+4. **i18n Catalog Base Path Fix:** Strips trailing `/generated` from the `main.js` script base prefix (`aRe`) so `chrome.i18n.getMessage` catalogs fetch from `/i18n/<locale>.json` instead of `/generated/i18n/<locale>.json`.
 
 ---
 

@@ -136,6 +136,10 @@ def patch_main(file_path):
     if changed_mss:
         modified = True
 
+    content, changed_i18n = fix_i18n_catalog_path(content)
+    if changed_i18n:
+        modified = True
+
     if modified:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -872,6 +876,29 @@ def inject_mobile_settings_search(content):
     content = content[:win_start] + new_win + content[win_end:]
     print("[web-patch] Injected Settings Search (PEc) into mobile Settings root view")
     return content, True
+
+def fix_i18n_catalog_path(content):
+    """Strip /generated from main.js basePrefix so /i18n/<locale>.json resolves to web/i18n/."""
+    anchor = '/i18n/${encodeURIComponent('
+    idx = content.find(anchor)
+    if idx == -1:
+        return content, False
+    win_start = max(0, idx - 800)
+    win_end = idx + 100
+    win = content[win_start:win_end]
+    if '.replace(/\\/generated$/,"")' in win:
+        return content, False
+    pattern = re.compile(
+        r'(if\(!([A-Za-z0-9_$]+)\.pathname\.endsWith\("/main\.js"\)\|\|\2\.pathname\.startsWith\("//"\)\)continue;'
+        r'let [A-Za-z0-9_$]+=\2\.pathname\.slice\(0,-8\))(;)'
+    )
+    new_win, n = pattern.subn(r'\1.replace(/\\/generated$/,"")\3', win, count=1)
+    if n == 0:
+        print("[web-patch] warning: i18n catalog basePrefix pattern not matched", file=sys.stderr)
+        return content, False
+    print("[web-patch] Fixed i18n catalog basePrefix for ./generated/main.js -> /i18n/<locale>.json")
+    return content[:win_start] + new_win + content[win_end:], True
+
 
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "main.js")
