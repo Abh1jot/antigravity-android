@@ -8,8 +8,8 @@
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/App-v2.40.0.3-blueviolet?style=flat-square)](https://github.com/salmanbappi/antigravity-android/releases)
-  [![Core](https://img.shields.io/badge/Core-2.40.0-informational?style=flat-square)](modules/core/spec/version.env)
+  [![Release](https://img.shields.io/badge/App-v2.41.1.0-blueviolet?style=flat-square)](https://github.com/salmanbappi/antigravity-android/releases)
+  [![Core](https://img.shields.io/badge/Core-2.41.1-informational?style=flat-square)](modules/core/spec/version.env)
   [![Discord](https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/gqPrxydDdS)
   [![License](https://img.shields.io/badge/License-Apache_2.0-orange?style=flat-square)](LICENSE)
 

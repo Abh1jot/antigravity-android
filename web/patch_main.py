@@ -148,6 +148,7 @@ def inject_desktop_mode(content):
     # 1. JSX Theme element injection: find Theme element in Appearance
     theme_idx = content.find('{label:"Theme"')
     theme_match = None
+    appearance_match = None
     react_id = "A"
     if theme_idx != -1:
         # Search backwards within a reasonable window for createElement
@@ -163,6 +164,24 @@ def inject_desktop_mode(content):
             react_id = theme_match.group(1)
 
     if not theme_match:
+        # v2.41.1+: Appearance screen delegates settings to <BU screen="Appearance"/>
+        app_idx = content.find('screen:"Appearance"')
+        while app_idx != -1:
+            app_win_start = max(0, app_idx - 400)
+            app_win_end = min(len(content), app_idx + 200)
+            app_win = content[app_win_start:app_win_end]
+            app_pattern = re.compile(
+                r'([A-Za-z0-9_$]+)\.createElement\(([A-Za-z0-9_$]+),\{title:[A-Za-z0-9_$]+,description:[A-Za-z0-9_$]+\},'
+                r'\1\.createElement\([A-Za-z0-9_$]+,\{screen:"Appearance"\}\)'
+            )
+            appearance_match = app_pattern.search(app_win)
+            if appearance_match:
+                react_id = appearance_match.group(1)
+                theme_idx = app_win_start + appearance_match.start()
+                break
+            app_idx = content.find('screen:"Appearance"', app_idx + 1)
+
+    if not theme_match and not appearance_match:
         print("[web-patch] pattern not matched: theme element not found", file=sys.stderr)
         return content, False
 
@@ -218,16 +237,31 @@ def inject_desktop_mode(content):
             if sw_m2:
                 switch_comp = sw_m2.group(1)
 
-    orig_theme = theme_match.group(0)
-    injected_theme = (
-        orig_theme
-        + f',{react_id}.createElement({item_comp},{{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",'
-        + f'rightElement:{react_id}.createElement({switch_comp},{{checked:isDesktop,onCheckedChange:onDesktopToggle}})}})'
-        + f',{react_id}.createElement({item_comp},{{label:"Interface Scale",description:"Adjust text and UI zoom level ("+textZoom+"%)",'
-        + f'rightElement:{react_id}.createElement("div",{{style:{{display:"flex",alignItems:"center",gap:"8px"}}}},'
-        + f'{react_id}.createElement("input",{{type:"range",min:50,max:200,step:5,value:textZoom,onChange:onTextZoomChange,style:{{width:"110px",accentColor:"var(--vscode-focusBorder, #3b82f6)"}}}}),'
-        + f'{react_id}.createElement("span",{{style:{{minWidth:"38px",textAlign:"right",fontSize:"12px",opacity:0.8}}}},textZoom+"%"))}})'
+    desktop_el = (
+        f'{react_id}.createElement({item_comp},{{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",'
+        f'rightElement:{react_id}.createElement({switch_comp},{{checked:isDesktop,onCheckedChange:onDesktopToggle}})}})'
     )
+    scale_el = (
+        f'{react_id}.createElement({item_comp},{{label:"Interface Scale",description:"Adjust text and UI zoom level ("+textZoom+"%)",'
+        f'rightElement:{react_id}.createElement("div",{{style:{{display:"flex",alignItems:"center",gap:"8px"}}}},'
+        f'{react_id}.createElement("input",{{type:"range",min:50,max:200,step:5,value:textZoom,onChange:onTextZoomChange,style:{{width:"110px",accentColor:"var(--vscode-focusBorder, #3b82f6)"}}}}),'
+        f'{react_id}.createElement("span",{{style:{{minWidth:"38px",textAlign:"right",fontSize:"12px",opacity:0.8}}}},textZoom+"%"))}})'
+    )
+
+    if theme_match:
+        orig_theme = theme_match.group(0)
+        injected_theme = orig_theme + f',{desktop_el},{scale_el}'
+    else:
+        orig_theme = appearance_match.group(0)
+        card_m = re.search(
+            r'var ([A-Za-z0-9_$]+)=\(\{children:[A-Za-z0-9_$]+\}\)=>[A-Za-z0-9_$]+\.createElement\("div",\{className:"agy-card ',
+            content,
+        )
+        if card_m:
+            card_comp = card_m.group(1)
+            injected_theme = orig_theme + f',{react_id}.createElement({card_comp},null,{desktop_el},{scale_el})'
+        else:
+            injected_theme = orig_theme + f',{desktop_el},{scale_el}'
 
     if hook_match:
         orig_hook = hook_match.group(1)
@@ -773,10 +807,12 @@ def inject_mobile_settings_search(content):
 
     uac_idx = content.find('text:"Settings"')
     if uac_idx == -1:
+        uac_idx = content.find('isScreenVisible("Provide Feedback")')
+    if uac_idx == -1:
         print("[web-patch] warning: mobile Settings root anchor not found", file=sys.stderr)
         return content, False
     win_start = max(0, uac_idx - 1200)
-    win_end = min(len(content), uac_idx + 1200)
+    win_end = min(len(content), uac_idx + 2500)
     win = content[win_start:win_end]
 
     m1 = re.search(
@@ -788,7 +824,7 @@ def inject_mobile_settings_search(content):
     m2 = re.search(
         r'return ([A-Za-z0-9_$]+)\.createElement\("div",\{ref:([A-Za-z0-9_$]+)\.setHost,className:"relative h-full w-full overflow-hidden"\},'
         r'\1\.createElement\(([A-Za-z0-9_$]+),\{offset:-[A-Za-z0-9_$]+,active:[A-Za-z0-9_$]+,depth:0,footer:(.*?)\},'
-        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:"Settings"\}\))',
+        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:(?:"Settings"|[A-Za-z0-9_$]+)\}\))',
         win,
         re.DOTALL,
     )

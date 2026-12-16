@@ -31,7 +31,7 @@ class TestElfValidator(unittest.TestCase):
             elf_header.validate_elf_header(self.archive_path)
 
     def test_03_checksum_verification(self):
-        expected_archive_sha = "c2f2d1ee161a214f3c5eb821716b0c4616f78c7ef3b214c73bf2230b80af948b"
+        expected_archive_sha = "3446bf6bf6bf0665172d96d28da8af51760ce8b2b88812867d023e5443c630ed"
         self.assertTrue(checksum_checker.verify_checksum(self.archive_path, expected_archive_sha))
 
 if __name__ == "__main__":

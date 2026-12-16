@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.40.0.3)'
+        description: 'Release Tag (e.g. v2.41.1.0)'
         required: false
-        default: 'v2.40.0.3'
+        default: 'v2.41.1.0'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -125,7 +125,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
-          name: ${{ format('Antigravity for Android {0} (Core 2.40.0)', github.event.inputs.tag_name || github.ref_name) }}
+          name: ${{ format('Antigravity for Android {0} (Core 2.41.1)', github.event.inputs.tag_name || github.ref_name) }}
           draft: ${{ github.event.inputs.draft || false }}
           prerelease: ${{ github.event.inputs.prerelease || false }}
           make_latest: true
@@ -135,7 +135,7 @@ jobs:
             dist/SHA256SUMS.txt
           body: |
             <div align="center">
-              <h3>Antigravity for Android &bull; Core 2.40.0</h3>
+              <h3>Antigravity for Android &bull; Core 2.41.1</h3>
               <p>Autonomous AI Coding Environment &bull; Native Bionic Userspace &bull; ARM64</p>
             </div>
 
@@ -151,10 +151,10 @@ jobs:
 
             ---
 
-            ### What's New in v2.40.0.3 (Antigravity 2.40.0)
+            ### What's New in v2.41.1.0 (Antigravity 2.41.1)
 
             * **Mobile & Standalone Feature Unlock & UI Polish:** Fixed mobile **Search settings** placement and styling (positioned below the **Settings** heading with seamless `bg-background`, `px-4` alignment, and `h-9` touch input), exposed **Gemini API Keys** (`Settings > Models & Usage > API Keys`) with native `AndroidBridge.relaunchApp` core/WebView restart support, unlocked **Seasonal touches** (`holidayFrost`) on `Gj.Web.Mobile`, and enabled worker `diffComputation` and `fileTokenization` on mobile.
-            * **Upstream Antigravity 2.40.0:** Updated `language_server` (`2.40.0-5902526466359296`) and embedded web UI assets with automated patch verification.
+            * **Upstream Antigravity 2.41.1:** Updated `language_server` (`2.41.1-6030960702128128`) and embedded web UI assets with automated patch verification.
             * **Conversation Scroll & Web UI Performance:** Fixed `web_optimizations` scroll/turn selectors (`contain: layout style`, removed `.agy-sidebar-row` `content-visibility: auto`, disabled full-viewport `mask-image` alpha passes, and stripped `.home-greeting-frosted` mobile blurs). Added `patch_main.py` passes to hoist `CustomMarkdown` static `<style>`/`has()` rules into `<head>`, optimize `IIb()` scroll distance checks, tune upward pagination batches (`8..15` steps), coordinate `cEb`/`cQ` `overflowAnchor` restoration, and scope patch `MutationObserver`s off chat streaming.
             * **Lease-Based CPU WakeLock (`WakeLockHolder`):** Replaced the continuous 24/7 `agy::core` partial wake lock with ref-counted holds (`ui_foreground`, `gateway`, `js_agent_turn`) and bounded activity/RPC leases (`10 min` OS timeout cap) to eliminate idle background drain while keeping active turns alive.
             * **RAM, Warm-Start & On-Device Build Fixes:** Tuned `GOGC=65` in the `5500–7500 MiB` tier (keeping `--enable_sidecars` active at `>= 5.5 GB`), guarded `WebViewFactory` `requestFocus`, added a `(path, length, lastModified)` LRU cache in `LocalAssetServer`, stamped `patchBashBinary` and `syncBuiltinPlugins`, deduplicated `RootResilience`, pre-filtered `SensitiveDataRedactor`, and guarded `build_apk.sh` against overwriting glibc `liblse_compat.so` with Bionic `clang`.
@@ -169,4 +169,4 @@ jobs:
             ---
 
             > [!NOTE]
-            > **Seamless Upgrades:** Built with the consistent embedded signing keystore (`APP_VERSION_CODE=2400003`). You can install this update directly over previous v2.x/v3.x releases without uninstalling or losing local projects.
+            > **Seamless Upgrades:** Built with the consistent embedded signing keystore (`APP_VERSION_CODE=2410100`). You can install this update directly over previous v2.x/v3.x releases without uninstalling or losing local projects.
