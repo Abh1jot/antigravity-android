@@ -181,7 +181,7 @@ def inject_desktop_mode(content):
             appearance_match = app_pattern.search(app_win)
             if appearance_match:
                 react_id = appearance_match.group(1)
-                theme_idx = app_win_start + appearance_match.start()
+                theme_idx = app_win_start + appearance_match.end()
                 break
             app_idx = content.find('screen:"Appearance"', app_idx + 1)
 

@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v2.41.1.1)'
+        description: 'Release Tag (e.g. v2.41.1.2)'
         required: false
-        default: 'v2.41.1.1'
+        default: 'v2.41.1.2'
       draft:
         description: 'Create Draft Release'
         type: boolean
@@ -151,7 +151,7 @@ jobs:
 
             ---
 
-            ### What's New in v2.41.1.1 (Antigravity 2.41.1)
+            ### What's New in v2.41.1.2 (Antigravity 2.41.1)
 
             * **Mobile & Standalone Feature Unlock & UI Polish:** Fixed mobile **Search settings** placement and styling (positioned below the **Settings** heading with seamless `bg-background`, `px-4` alignment, and `h-9` touch input), exposed **Gemini API Keys** (`Settings > Models & Usage > API Keys`) with native `AndroidBridge.relaunchApp` core/WebView restart support, unlocked **Seasonal touches** (`holidayFrost`) on `Gj.Web.Mobile`, and enabled worker `diffComputation` and `fileTokenization` on mobile.
             * **Upstream Antigravity 2.41.1:** Updated `language_server` (`2.41.1-6030960702128128`) and embedded web UI assets with automated patch verification.
@@ -169,4 +169,4 @@ jobs:
             ---
 
             > [!NOTE]
-            > **Seamless Upgrades:** Built with the consistent embedded signing keystore (`APP_VERSION_CODE=2410101`). You can install this update directly over previous v2.x/v3.x releases without uninstalling or losing local projects.
+            > **Seamless Upgrades:** Built with the consistent embedded signing keystore (`APP_VERSION_CODE=2410102`). You can install this update directly over previous v2.x/v3.x releases without uninstalling or losing local projects.
