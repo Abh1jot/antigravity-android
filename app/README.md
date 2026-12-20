@@ -36,6 +36,7 @@ graph TD
         CPS --> CRP["CoreReadyProbe (Probes https://127.0.0.1:port)"]
         CPS --> OUW["OpenUrlWatcher (Captures OAuth/URL from stdout)"]
         CPS --> LS["language_server process (Glibc / ARM64)"]
+        NMH["NetworkMonitorHolder / McpHealthMonitor"] --> LS
         CSS --> AGD["agy-daemon background CLI task engine"]
     end
 
@@ -91,6 +92,9 @@ The core binary (`language_server`) is compiled for Linux/Glibc and runs on Andr
   - Verifies exact SHA-256 leaf pinning against `@raw/agy_core_cert` via `matchesCert()`, invoked by `AgyWebViewClient.onReceivedSslError` alongside `TrustedCoreOrigin.matches()`.
 - **`OpenUrlWatcher`**:
   - Captures Google OAuth redirects (`AGY_OPEN_URL=`, `ANTIGRAVITY_OPEN_URL:`, and `accounts.google.com` URLs) from core stdout and opens them in the external browser via `CustomTabLauncher` (also handles the permission-protected `com.agy.ACTION_OPEN_URL` broadcast). `CustomTabLauncher` (and `UriDispatcher`) runs `GoogleOAuthUrlRewriter.ensureAccountChooser()` on `https://accounts.google.com/o/oauth2/.../auth` URLs so `prompt` always includes `select_account` (preserving `consent` if present) and `login_hint`/`authuser` are stripped without altering other encoded query parameters.
+- **`McpHealthMonitor` & `BatteryOptimizationHelper`**:
+  - `McpHealthMonitor` runs asynchronously on `NetworkMonitorHolder.onNetworkRecovered()` and post-background `MainActivity.onResume()` over certificate-pinned loopback HTTPS (`CoreReadyProbe.expectedCertDigest()`), querying `GetMcpServerStates` and calling `RefreshMcpServers` (`shallow: false`) for errored non-interactive MCP servers with per-server exponential backoff (`15s`–`120s`, reset on network recovery or core generation change).
+  - `BatteryOptimizationHelper` checks `PowerManager.isIgnoringBatteryOptimizations()` and prompts once (`agy_prefs` `"battery_opt_prompted"`) to exempt Antigravity from Android Doze suspension.
 
 ### 2.2. WebView, UI & Startup Flow (`com.agy.ui`)
 

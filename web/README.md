@@ -85,6 +85,7 @@ web/
 │       ├── back_navigation.js
 │       ├── github_device_auth.js
 │       ├── project_delete_folder.js
+│       ├── mcp_auto_recovery.js
 │       └── startup_ready.js
 ├── src/                          # Modular source fragments
 │   ├── boot/                     # Early boot fragments
@@ -120,6 +121,7 @@ web/
 | **`patches/back_navigation.js`** | IIFE | ~18 KB | Exposes `window.__agHandleBack()` for step-by-step Android Back across Settings/Customizations overlays (ancestor z-index, Back/Close/Escape), in-layout back controls, renderer-initiated `window.history.back()` (`__TSR_index > 0`), breadcrumb fallback, and clean Home `'exit'` signaling; also intercepts short taps on `[data-testid="mobile-back-to-home"]` on nested sub-routes for 1-step back (long-press >= 450ms or top-level routes jump straight to Home `/`). |
 | **`patches/github_device_auth.js`** | IIFE | ~31 KB | Injects 1-tap direct GitHub browser login (OAuth 2.0 Device Flow via `AndroidBridge`) into the `GitHub (Local)` Accounts card for both initial sign-in and multi-account "Add account", preserving manual PAT paste, while gating DOM scans to Accounts views outside chat streaming. |
 | **`patches/project_delete_folder.js`** | IIFE | ~22 KB | Injects an optional, unchecked-by-default `"Also delete project folder from storage"` checkbox (with compact path preview and subtle danger styling when checked) into local Delete Project / Remove Workspace confirmation dialogs (scanning only when dialog nodes are added outside chat turns), invoking token-gated `Android.deleteProjectFolder(token, path)` on confirm while skipping remote/cloud and protected-root projects. |
+| **`patches/mcp_auto_recovery.js`** | IIFE | ~7.3 KB | Automatically inspects `GetMcpServerStates` on `agy:host-resume`, `agy:network-online`, `agy:stream-recover`, focus/visibility changes, and 45 s visible intervals, refreshing errored non-interactive MCP servers (`RefreshMcpServers`) with per-server exponential backoff (`15s`–`120s`, reset on network recovery). |
 | **`patches/startup_ready.js`** | IIFE | ~4.7 KB | Signals first meaningful DOM render (`onUiReady`) and captures fatal JS errors. |
 | **`main.js`** | Raw + Patch | ~13 MB | Production React bundle patched by `patch_main.py`. |
 
@@ -140,6 +142,7 @@ web/
    - Enables `holidayFrost` (**Seasonal touches**), `diffComputation`, and `fileTokenization` on `Gj.Web.Mobile`.
    - Enables `settingsSearch` across mobile/web and injects the `PEc` search combobox into the mobile Settings root screen (`text:"Settings"` or `isScreenVisible("Provide Feedback")` anchor).
 4. **i18n Catalog Base Path Fix:** Strips trailing `/generated` from the `main.js` script base prefix (`aRe`) so `chrome.i18n.getMessage` catalogs fetch from `/i18n/<locale>.json` instead of `/generated/i18n/<locale>.json`.
+5. **AdminControls Recovery (`AdminControlsContext`):** Extends the `fetchAdminControls()` 30 s retry condition to also retry when `accountFetchStatus === "failed"` (transient Doze/offline gRPC error `13`) and attaches `agy:network-online` + `agy:stream-recover` listeners alongside `focus` so plugins recover without restarting the app.
 
 ---
 
@@ -176,7 +179,7 @@ web/
 
 - **Theme Engine:** `theme-bootstrap.js` sets initial colors synchronously before paint; `theme_sync.js` syncs dynamic theme changes via `MutationObserver`, `storage`, and `matchMedia`.
 - **Mobile & Touch (`web_optimizations.js`, `touch_model_menu.js`):** Eliminates 300 ms tap delay, keeps `--agy-vvh` synced with `visualViewport` during IME opening, and synthesizes pointer/keyboard events for hover-based model submenus.
-- **Core Transport (`bridge.core.js`):** Stubs `window.process`, rewrites ConnectRPC `/exa.*` fetches to `https://127.0.0.1:<enginePort>` with `x-codeium-csrf-token`, retries startup bursts (`fetchWithStartupRetry`), tracks long-lived server-streaming RPCs (e.g., `StreamAgentStateUpdates`) with an internal `AbortController` + pass-through `ReadableStream` handle, and actively force-resets stalled streams on `agy:host-resume` / `agy:network-online` / `visibilitychange` (deferred if hidden) without aborting the caller's signal so `main.js` reconnects and hydrates completed state.
+- **Core Transport (`bridge.core.js`):** Stubs `window.process`, rewrites ConnectRPC `/exa.*` fetches to `https://127.0.0.1:<enginePort>` with `x-codeium-csrf-token`, retries startup bursts (`fetchWithStartupRetry`), tracks long-lived server-streaming RPCs (including both `Stream*` and `SubscribeTo*` such as `SubscribeToMcpServerStates` and `SubscribeToPlugins`) with an internal `AbortController` + pass-through `ReadableStream` handle, and actively force-resets stalled streams on `agy:host-resume` / `agy:network-online` / `visibilitychange` (deferred if hidden) without aborting the caller's signal so `main.js` reconnects and hydrates completed state.
 - **Workers & Audio:** Offloads PDF rendering (`pdf.worker.mjs`), Myers diff calculations (`diff_worker.js`), and 16 kHz microphone downsampling (`AudioWorkletProcessor`).
 
 ---
@@ -202,4 +205,4 @@ web/
 bash web/tests/selftest.sh
 ```
 
-Verifies isolated copy integrity, confirms upstream `web/main.js` SHA-256 stays unmodified, validates all generated bundles (`node --check`), checks there are no double-wrapped IIFEs, and runs Node.js behavioral checks covering `agy:host-resume` stalled-stream recovery, `window.__agHandleBack()` + on-screen `mobile-back-to-home` 1-step back/long-press passthrough, `patches/web_optimizations.js` Plugins mobile/Flexbox CSS, `patches/github_device_auth.js` Device Flow, and `patches/agent_notify.js` native notification bridge.
+Verifies isolated copy integrity, confirms upstream `web/main.js` SHA-256 stays unmodified, validates all generated bundles (`node --check`), checks there are no double-wrapped IIFEs, and runs Node.js behavioral checks covering `agy:host-resume` stalled-stream recovery (`Stream*` and `SubscribeToMcpServerStates`), `patches/mcp_auto_recovery.js` backoff/network-online recovery, `AdminControlsContext` `agy:network-online` retry injection in `generated/main.js`, `window.__agHandleBack()` + on-screen `mobile-back-to-home` 1-step back/long-press passthrough, `patches/web_optimizations.js` Plugins mobile/Flexbox CSS, `patches/github_device_auth.js` Device Flow, and `patches/agent_notify.js` native notification bridge.

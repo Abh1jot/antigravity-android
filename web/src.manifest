@@ -71,3 +71,6 @@ src/patches/github_device_auth/install.js
 
 bundle iife patches/project_delete_folder.js
 src/patches/project_delete_folder/install.js
+
+bundle iife patches/mcp_auto_recovery.js
+src/patches/mcp_auto_recovery/install.js

@@ -157,6 +157,13 @@ async function run() {
   );
   assert.strictEqual(unaryResp.status, 200);
 
+  const mcpSubCtrl = new AbortController();
+  const mcpSubResp = await sandbox.fetch(
+    'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/SubscribeToMcpServerStates',
+    { method: 'POST', signal: mcpSubCtrl.signal, body: '{}' }
+  );
+  const mcpSubRead = mcpSubResp.body.getReader().read();
+
   // Advance clock past grace window (5s backgrounded).
   fakeNow += 5000;
 
@@ -184,8 +191,13 @@ async function run() {
   assert.strictEqual(fetchCalls[0].aborted, true, 'inner fetch controller for StreamAgentStateUpdates must abort');
   assert.strictEqual(fetchCalls[1].aborted, false, 'StreamAudioTranscription must not be aborted');
   assert.strictEqual(fetchCalls[2].aborted, false, 'unary SendUserCascadeMessage must not be aborted');
+  assert.strictEqual(fetchCalls[3].aborted, true, 'inner fetch controller for SubscribeToMcpServerStates must abort');
+  let mcpSubErr = null;
+  try { await mcpSubRead; } catch (err) { mcpSubErr = err; }
+  assert(mcpSubErr && mcpSubErr.name === 'AbortError', 'SubscribeToMcpServerStates reader must reject on resume');
+  assert.strictEqual(mcpSubCtrl.signal.aborted, false, 'caller signal for SubscribeToMcpServerStates must stay unaborted');
   assert.strictEqual(recoverEvents.length, 1, 'should fire one agy:stream-recover event');
-  assert.strictEqual(recoverEvents[0].resetCount, 1, 'should report 1 reset stream');
+  assert.strictEqual(recoverEvents[0].resetCount, 2, 'should report 2 reset streams');
 }
 
 run().catch((err) => {
@@ -1973,6 +1985,121 @@ assert.strictEqual(deleteCalls[0].path, '/storage/emulated/0/Documents/MyApp');
 d2.deleteBtn.click();
 assert.strictEqual(deleteCalls.length, 1, 'duplicate confirm click must not trigger second native delete');
 EOF
+
+    # Behavioral test: patches/mcp_auto_recovery.js refreshes errored non-interactive
+    # MCP servers with per-server backoff, skipping interactive auth servers and resetting on network recovery.
+    node - "$TMP/web/generated/patches/mcp_auto_recovery.js" <<'EOF'
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const code = fs.readFileSync(process.argv[2], 'utf8');
+
+function makeEventTarget() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    dispatchEvent(ev) {
+      const set = listeners.get(ev.type);
+      if (!set) return true;
+      for (const fn of [...set]) fn(ev);
+      return true;
+    }
+  };
+}
+
+async function run() {
+  let fakeNow = 500000;
+  const RealDate = Date;
+  function FakeDate(...args) {
+    return args.length ? new RealDate(...args) : new RealDate(fakeNow);
+  }
+  FakeDate.now = () => fakeNow;
+  FakeDate.UTC = RealDate.UTC;
+  FakeDate.parse = RealDate.parse;
+  FakeDate.prototype = RealDate.prototype;
+
+  const refreshCalls = [];
+  let currentStates = [
+    { spec: { serverName: 'github' }, status: 3, error: 'EOF' },
+    { spec: { serverName: 'openseo' }, status: 'MCP_SERVER_STATUS_READY' },
+    { spec: { serverName: 'oauth-srv' }, status: 3, authUrl: 'https://example.com', hasAuthToken: false },
+    { spec: { serverName: 'plugin-auth' }, status: 3, needsPluginSignIn: true }
+  ];
+
+  const winTarget = makeEventTarget();
+  const docTarget = makeEventTarget();
+  const sandbox = {
+    console,
+    Date: FakeDate,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    navigator: { onLine: true },
+    document: {
+      visibilityState: 'visible',
+      addEventListener: docTarget.addEventListener,
+      dispatchEvent: docTarget.dispatchEvent
+    },
+    addEventListener: winTarget.addEventListener,
+    dispatchEvent: winTarget.dispatchEvent,
+    fetch(url, opts) {
+      const u = String(url);
+      const body = opts && opts.body ? JSON.parse(opts.body) : {};
+      if (u.endsWith('/GetMcpServerStates')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ states: currentStates }) });
+      }
+      if (u.endsWith('/RefreshMcpServers')) {
+        refreshCalls.push(body);
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(code, sandbox);
+
+  const r1 = await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  assert.deepStrictEqual(Array.from(r1.refreshed), ['github'], 'must refresh errored non-interactive server');
+  assert.strictEqual(refreshCalls.length, 1);
+  assert.deepStrictEqual(Object.assign({}, refreshCalls[0]), { shallow: false, serverName: 'github' });
+
+  // Within 15s backoff: must NOT hammer github again.
+  fakeNow += 5000;
+  const r2 = await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  assert.deepStrictEqual(Array.from(r2.refreshed), [], 'must respect per-server backoff inside cooldown');
+  assert.strictEqual(refreshCalls.length, 1);
+
+  // agy:network-online resets backoff and retries immediately.
+  winTarget.dispatchEvent({ type: 'agy:network-online' });
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(refreshCalls.length, 2, 'network-online must reset backoff and retry');
+
+  // Once server becomes READY, backoff entry clears cleanly.
+  currentStates = [{ spec: { serverName: 'github' }, status: 2 }];
+  fakeNow += 20000;
+  const r3 = await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  assert.deepStrictEqual(Array.from(r3.refreshed), []);
+  assert.strictEqual(sandbox.__AG_MCP_RECOVERY__.getBackoffSize(), 0, 'READY state must clear backoff');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+EOF
+
+    # Verify patch_main.py patched AdminControlsContext network recovery and retry condition
+    grep -Fq 'window.addEventListener("agy:network-online"' "$TMP/web/generated/main.js" || {
+        echo "patch_main.py did not wire agy:network-online in AdminControlsContext" >&2
+        exit 1
+    }
 fi
 
 echo "web build selftest: OK"

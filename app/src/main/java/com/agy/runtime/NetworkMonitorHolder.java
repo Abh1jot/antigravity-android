@@ -41,6 +41,7 @@ public final class NetworkMonitorHolder {
                     new NetworkMonitor.RecoveryListener() {
                         @Override
                         public void onNetworkRecovered() {
+                            com.agy.core.McpHealthMonitor.triggerRecovery(appContext, true);
                             com.agy.ui.MainActivity act = com.agy.ui.MainActivity.activeActivity;
                             if (act != null) {
                                 act.notifyNetworkRecovered();

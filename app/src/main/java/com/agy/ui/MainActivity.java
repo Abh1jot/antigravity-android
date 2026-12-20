@@ -596,6 +596,11 @@ public class MainActivity extends Activity
             pendingHostResume = true;
             handler.removeCallbacks(dispatchPendingHostResume);
             handler.postDelayed(dispatchPendingHostResume, HOST_RESUME_FALLBACK_DELAY_MS);
+            com.agy.core.McpHealthMonitor.triggerRecovery(
+                    getApplicationContext(), elapsedMs >= 5000L);
+        }
+        if (appLoaded) {
+            com.agy.core.BatteryOptimizationHelper.maybePromptOnce(this);
         }
         flushPendingNotificationConversation();
         maybeRequestPostNotifications();

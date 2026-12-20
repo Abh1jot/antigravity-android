@@ -262,12 +262,13 @@ var activeStreams = typeof Set === 'function' ? new Set() : null;
 
 // Server-streaming state RPCs that stay open indefinitely and must be
 // force-reset on host resume / reconnect if the WebView stalled them.
-// Excludes unary RPCs (never abort mutations/queries) and mic audio capture.
+// Covers both Stream* and SubscribeTo* RPCs (e.g. SubscribeToMcpServerStates,
+// SubscribeToPlugins) while excluding unary RPCs and mic audio capture.
 function isStreamingRpcPath(path) {
   if (!path) return false;
   var s = String(path).split('?')[0];
   if (/\/StreamAudioTranscription$/i.test(s)) return false;
-  return /\/Stream[A-Z][A-Za-z0-9_]*$/.test(s);
+  return /\/(?:Stream|SubscribeTo)[A-Z][A-Za-z0-9_]*$/.test(s);
 }
 
 function makeResumeAbortError(reason) {

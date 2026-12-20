@@ -140,6 +140,10 @@ def patch_main(file_path):
     if changed_i18n:
         modified = True
 
+    content, changed_ac = patch_admin_controls_recovery(content)
+    if changed_ac:
+        modified = True
+
     if modified:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(content)
@@ -898,6 +902,67 @@ def fix_i18n_catalog_path(content):
         return content, False
     print("[web-patch] Fixed i18n catalog basePrefix for ./generated/main.js -> /i18n/<locale>.json")
     return content[:win_start] + new_win + content[win_end:], True
+
+
+def patch_admin_controls_recovery(content):
+    """Ensure AdminControlsContext retries failed account fetches and refreshes on network/stream recovery."""
+    anchor = '[AdminControlsContext] Failed to fetch admin controls'
+    idx = content.find(anchor)
+    if idx == -1:
+        print("[web-patch] warning: AdminControlsContext anchor not found", file=sys.stderr)
+        return content, False
+
+    win_start = max(0, idx - 900)
+    win_end = min(len(content), idx + 2000)
+    win = content[win_start:win_end]
+
+    if '"agy:network-online"' in win and '==="failed"||P;' not in win:
+        return content, False
+
+    changed = False
+
+    # 1. Re-fetch admin controls on agy:network-online and agy:stream-recover in addition to window focus.
+    focus_pat = re.compile(
+        r'window\.addEventListener\("focus",([A-Za-z0-9_$]+)\);return\(\)=>\s*\{window\.removeEventListener\("focus",\1\)\}'
+    )
+    new_win, n1 = focus_pat.subn(
+        r'window.addEventListener("focus",\1);window.addEventListener("agy:network-online",\1);window.addEventListener("agy:stream-recover",\1);return()=>{window.removeEventListener("focus",\1);window.removeEventListener("agy:network-online",\1);window.removeEventListener("agy:stream-recover",\1)}',
+        win,
+        count=1,
+    )
+    if n1:
+        win = new_win
+        changed = True
+    elif '"agy:network-online"' not in win:
+        print("[web-patch] warning: AdminControlsContext focus listener pattern not matched", file=sys.stderr)
+
+    # 2. Include accountFetchStatus === "failed" in retry condition so transient code=13 errors keep polling.
+    acct_pat = re.compile(
+        r'([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\?\.accountKey===([A-Za-z0-9_$]+)\?"loaded":([A-Za-z0-9_$]+)===\3\?"failed":"loading";'
+    )
+    acct_m = acct_pat.search(win)
+    if acct_m:
+        acct_status_var = acct_m.group(1)
+        retry_pat2 = re.compile(
+            r'(var [A-Za-z0-9_$]+=([A-Za-z0-9_$]+)==="failed"\|\|)([A-Za-z0-9_$]+)(;\(0,[A-Za-z0-9_$]+\.useEffect\)\(\(\)=>\{if\([A-Za-z0-9_$]+\)\{var [A-Za-z0-9_$]+=setInterval\(\(\)=>\s*\{[A-Za-z0-9_$]+\(\)\},3E4\))'
+        )
+        new_win, n2 = retry_pat2.subn(
+            rf'\1{acct_status_var}==="failed"||\3\4',
+            win,
+            count=1,
+        )
+        if n2:
+            win = new_win
+            changed = True
+        elif f'{acct_status_var}==="failed"' not in win:
+            print("[web-patch] warning: AdminControlsContext retry condition not matched", file=sys.stderr)
+    else:
+        print("[web-patch] warning: AdminControlsContext accountFetchStatus variable not found", file=sys.stderr)
+
+    if changed:
+        print("[web-patch] Patched AdminControlsContext retry & network-online recovery")
+        return content[:win_start] + win + content[win_end:], True
+    return content, False
 
 
 if __name__ == "__main__":
