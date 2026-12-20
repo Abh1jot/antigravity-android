@@ -52,11 +52,11 @@ public final class BatteryOptimizationHelper {
         if (prefs.getBoolean(KEY_PROMPTED, false)) {
             return;
         }
-        prefs.edit().putBoolean(KEY_PROMPTED, true).apply();
         try {
             Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
             intent.setData(Uri.parse("package:" + activity.getPackageName()));
             activity.startActivity(intent);
+            prefs.edit().putBoolean(KEY_PROMPTED, true).apply();
         } catch (Throwable e) {
             Log.w(TAG, "cannot launch battery optimization prompt: " + e.getMessage());
         }

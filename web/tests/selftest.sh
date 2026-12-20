@@ -164,6 +164,13 @@ async function run() {
   );
   const mcpSubRead = mcpSubResp.body.getReader().read();
 
+  const pluginSubCtrl = new AbortController();
+  const pluginSubResp = await sandbox.fetch(
+    'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/SubscribeToPlugins',
+    { method: 'POST', signal: pluginSubCtrl.signal, body: '{}' }
+  );
+  assert.strictEqual(pluginSubResp.status, 200);
+
   // Advance clock past grace window (5s backgrounded).
   fakeNow += 5000;
 
@@ -192,6 +199,7 @@ async function run() {
   assert.strictEqual(fetchCalls[1].aborted, false, 'StreamAudioTranscription must not be aborted');
   assert.strictEqual(fetchCalls[2].aborted, false, 'unary SendUserCascadeMessage must not be aborted');
   assert.strictEqual(fetchCalls[3].aborted, true, 'inner fetch controller for SubscribeToMcpServerStates must abort');
+  assert.strictEqual(fetchCalls[4].aborted, false, 'SubscribeToPlugins must not be aborted on resume');
   let mcpSubErr = null;
   try { await mcpSubRead; } catch (err) { mcpSubErr = err; }
   assert(mcpSubErr && mcpSubErr.name === 'AbortError', 'SubscribeToMcpServerStates reader must reject on resume');
@@ -1987,7 +1995,8 @@ assert.strictEqual(deleteCalls.length, 1, 'duplicate confirm click must not trig
 EOF
 
     # Behavioral test: patches/mcp_auto_recovery.js refreshes errored non-interactive
-    # MCP servers with per-server backoff, skipping interactive auth servers and resetting on network recovery.
+    # MCP servers with backoff, native coordination, timeout recovery, follow-up queueing,
+    # debounce option merging, PENDING preservation, and removed-server pruning.
     node - "$TMP/web/generated/patches/mcp_auto_recovery.js" <<'EOF'
 const fs = require('fs');
 const vm = require('vm');
@@ -2011,6 +2020,47 @@ function makeEventTarget() {
   };
 }
 
+function makeFakeTimers() {
+  let nextId = 1;
+  const tasks = new Map();
+  return {
+    setTimeout(fn, delay) {
+      const id = nextId++;
+      tasks.set(id, { fn, delay: delay || 0 });
+      return id;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    flushByDelay(maxDelay) {
+      const toRun = [];
+      for (const [id, entry] of tasks.entries()) {
+        if (entry.delay <= maxDelay) {
+          toRun.push([id, entry.fn]);
+        }
+      }
+      for (const [id, fn] of toRun) {
+        if (tasks.has(id)) {
+          tasks.delete(id);
+          fn();
+        }
+      }
+    },
+    flushAll() {
+      const toRun = [...tasks.entries()];
+      tasks.clear();
+      for (const [, entry] of toRun) entry.fn();
+    },
+    count() { return tasks.size; }
+  };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
 async function run() {
   let fakeNow = 500000;
   const RealDate = Date;
@@ -2022,7 +2072,10 @@ async function run() {
   FakeDate.parse = RealDate.parse;
   FakeDate.prototype = RealDate.prototype;
 
+  const timers = makeFakeTimers();
   const refreshCalls = [];
+  let hangNextStateFetch = false;
+  let resolveSlowState = null;
   let currentStates = [
     { spec: { serverName: 'github' }, status: 3, error: 'EOF' },
     { spec: { serverName: 'openseo' }, status: 'MCP_SERVER_STATUS_READY' },
@@ -2035,8 +2088,9 @@ async function run() {
   const sandbox = {
     console,
     Date: FakeDate,
-    setTimeout: (fn) => { fn(); return 1; },
-    clearTimeout: () => {},
+    AbortController,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     setInterval: () => 1,
     clearInterval: () => {},
     navigator: { onLine: true },
@@ -2051,6 +2105,15 @@ async function run() {
       const u = String(url);
       const body = opts && opts.body ? JSON.parse(opts.body) : {};
       if (u.endsWith('/GetMcpServerStates')) {
+        if (hangNextStateFetch) {
+          hangNextStateFetch = false;
+          return new Promise((resolve, reject) => {
+            if (opts && opts.signal) {
+              opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+            }
+            resolveSlowState = () => resolve({ ok: true, status: 200, json: () => Promise.resolve({ states: currentStates }) });
+          });
+        }
         return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ states: currentStates }) });
       }
       if (u.endsWith('/RefreshMcpServers')) {
@@ -2065,28 +2128,64 @@ async function run() {
 
   vm.runInNewContext(code, sandbox);
 
+  // 1. Initial error refresh skips interactive auth servers and READY servers.
   const r1 = await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
   assert.deepStrictEqual(Array.from(r1.refreshed), ['github'], 'must refresh errored non-interactive server');
   assert.strictEqual(refreshCalls.length, 1);
   assert.deepStrictEqual(Object.assign({}, refreshCalls[0]), { shallow: false, serverName: 'github' });
 
-  // Within 15s backoff: must NOT hammer github again.
+  // 2. Within 15s backoff, ordinary check and agy:host-resume must NOT bypass cooldown.
   fakeNow += 5000;
   const r2 = await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
   assert.deepStrictEqual(Array.from(r2.refreshed), [], 'must respect per-server backoff inside cooldown');
-  assert.strictEqual(refreshCalls.length, 1);
+  winTarget.dispatchEvent({ type: 'agy:host-resume' });
+  winTarget.dispatchEvent({ type: 'online' }); // synthetic online without prior offline
+  timers.flushByDelay(2000);
+  await flushMicrotasks();
+  assert.strictEqual(refreshCalls.length, 1, 'host-resume and synthetic online must not reset backoff');
 
-  // agy:network-online resets backoff and retries immediately.
+  // 3. PENDING status must preserve backoff so PENDING -> ERROR keeps cooldown.
+  currentStates = [{ spec: { serverName: 'github' }, status: 1 }];
+  await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  assert.strictEqual(sandbox.__AG_MCP_RECOVERY__.getBackoffSize(), 1, 'PENDING must preserve backoff entry');
+  currentStates = [{ spec: { serverName: 'github' }, status: 3 }];
+  await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  assert.strictEqual(refreshCalls.length, 1, 'PENDING -> ERROR inside cooldown must not bypass backoff');
+
+  // 4. Debounce merging: agy:network-online followed by focus & agy:stream-recover must retain resetBackoff.
   winTarget.dispatchEvent({ type: 'agy:network-online' });
-  await new Promise((r) => setImmediate(r));
-  assert.strictEqual(refreshCalls.length, 2, 'network-online must reset backoff and retry');
+  winTarget.dispatchEvent({ type: 'focus' });
+  winTarget.dispatchEvent({ type: 'agy:stream-recover' });
+  timers.flushByDelay(2000);
+  await flushMicrotasks();
+  assert.strictEqual(refreshCalls.length, 2, 'merged network-online debounce must retain resetBackoff');
 
-  // Once server becomes READY, backoff entry clears cleanly.
-  currentStates = [{ spec: { serverName: 'github' }, status: 2 }];
-  fakeNow += 20000;
-  const r3 = await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
-  assert.deepStrictEqual(Array.from(r3.refreshed), []);
-  assert.strictEqual(sandbox.__AG_MCP_RECOVERY__.getBackoffSize(), 0, 'READY state must clear backoff');
+  // 5. Hung fetch times out and frees inFlight; queued trigger runs as follow-up.
+  hangNextStateFetch = true;
+  const pHang = sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  const pQueued = sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true, resetBackoff: true });
+  const qRes = await pQueued;
+  assert.strictEqual(qRes.queued, true, 'trigger arriving during active run must be queued');
+  timers.flushAll(); // fire RPC timeout (12s)
+  await pHang;
+  await flushMicrotasks();
+  assert.strictEqual(refreshCalls.length, 3, 'queued reset trigger must run after hung RPC times out');
+
+  // 6. Removed server is pruned from backoff map cleanly.
+  currentStates = [{ spec: { serverName: 'other' }, status: 2 }];
+  await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true });
+  assert.strictEqual(sandbox.__AG_MCP_RECOVERY__.getBackoffSize(), 0, 'removed server must be pruned from backoff');
+
+  // 7. Native coordinator returning false suppresses duplicate WebView refresh.
+  currentStates = [{ spec: { serverName: 'github' }, status: 3 }];
+  sandbox.Android = {
+    tryClaimMcpRefresh: () => false,
+    releaseMcpRefresh: () => {},
+    markMcpServerReady: () => {},
+    resetMcpBackoff: () => {}
+  };
+  await sandbox.__AG_MCP_RECOVERY__.checkAndRecover({ force: true, resetBackoff: true });
+  assert.strictEqual(refreshCalls.length, 3, 'native claim denial must prevent duplicate refresh');
 }
 
 run().catch((err) => {
@@ -2095,11 +2194,19 @@ run().catch((err) => {
 });
 EOF
 
-    # Verify patch_main.py patched AdminControlsContext network recovery and retry condition
-    grep -Fq 'window.addEventListener("agy:network-online"' "$TMP/web/generated/main.js" || {
-        echo "patch_main.py did not wire agy:network-online in AdminControlsContext" >&2
-        exit 1
-    }
+    # Verify patch_main.py patched BOTH AdminControlsContext network recovery listener and retry condition
+    node - "$TMP/web/generated/main.js" <<'EOF'
+const fs = require('fs');
+const assert = require('assert');
+const mainJs = fs.readFileSync(process.argv[2], 'utf8');
+const anchor = '[AdminControlsContext] Failed to fetch admin controls';
+const idx = mainJs.indexOf(anchor);
+assert(idx !== -1, 'AdminControlsContext anchor missing');
+const win = mainJs.slice(idx, idx + 2000);
+assert(win.includes('window.addEventListener("agy:network-online"'), 'missing agy:network-online listener in AdminControlsContext');
+assert(win.includes('window.addEventListener("agy:stream-recover"'), 'missing agy:stream-recover listener in AdminControlsContext');
+assert(/var [A-Za-z0-9_$]+=[A-Za-z0-9_$]+==="failed"\|\|[A-Za-z0-9_$]+==="failed"\|\|/.test(win), 'missing accountFetchStatus==="failed" in AdminControlsContext retry condition');
+EOF
 fi
 
 echo "web build selftest: OK"

@@ -234,6 +234,42 @@ public final class AndroidBridge {
         com.agy.core.WakeLockHolder.getShared().renewLease(appContext, durationMs);
     }
 
+    /** Atomically claims an exclusive MCP refresh slot shared with native McpHealthMonitor. */
+    @JavascriptInterface
+    public boolean tryClaimMcpRefresh(String token, String serverName) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.core.McpHealthMonitor.tryClaimRefresh(serverName);
+    }
+
+    /** Releases a previously claimed MCP refresh slot while preserving backoff until READY. */
+    @JavascriptInterface
+    public void releaseMcpRefresh(String token, String serverName) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.McpHealthMonitor.releaseRefresh(serverName);
+    }
+
+    /** Clears shared MCP retry backoff once a server reports READY. */
+    @JavascriptInterface
+    public void markMcpServerReady(String token, String serverName) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.McpHealthMonitor.markServerReady(serverName);
+    }
+
+    /** Clears shared MCP retry backoff deadlines (e.g. on network recovery) while keeping active claims. */
+    @JavascriptInterface
+    public void resetMcpBackoff(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.McpHealthMonitor.resetAllBackoff();
+    }
+
     /** Marks whether an agent turn is actively running from the Web UI (bounded by service lifetime). */
     @JavascriptInterface
     public void setAgentTurnActive(String token, boolean active) {

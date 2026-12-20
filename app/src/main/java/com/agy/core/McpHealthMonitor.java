@@ -17,9 +17,11 @@ import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,7 +39,7 @@ import javax.net.ssl.X509TrustManager;
  * Native background recovery helper for MCP servers after Android Doze or
  * network drops. Queries {@code GetMcpServerStates} over pinned loopback HTTPS
  * and calls {@code RefreshMcpServers} on non-interactive errored servers with
- * per-server exponential backoff.
+ * shared per-server backoff and in-flight claim coordination with the WebView.
  */
 public final class McpHealthMonitor {
 
@@ -46,7 +48,10 @@ public final class McpHealthMonitor {
     private static final int CONNECT_TIMEOUT_MS = 3000;
     private static final int READ_TIMEOUT_MS = 10000;
     private static final long MIN_TRIGGER_GAP_MS = 4000L;
-    private static final long RECOVERY_LEASE_MS = 15000L;
+    private static final long RECOVERY_LEASE_MS = 20000L;
+    private static final long CLAIM_TTL_MS = 20000L;
+    private static final long MAX_BACKOFF_AGE_MS = 600000L;
+    private static final int MAX_BACKOFF_ENTRIES = 128;
     private static final long[] BACKOFF_MS = {15000L, 30000L, 60000L, 120000L};
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -56,17 +61,23 @@ public final class McpHealthMonitor {
     });
 
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
+    private static final AtomicBoolean PENDING_RUN = new AtomicBoolean(false);
+    private static final AtomicBoolean PENDING_RESET = new AtomicBoolean(false);
+    private static final Object STATE_LOCK = new Object();
     private static final ConcurrentHashMap<String, BackoffState> BACKOFF = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> IN_FLIGHT_CLAIMS = new ConcurrentHashMap<>();
     private static volatile long lastTriggerMs = 0L;
     private static volatile int lastReadyGeneration = -1;
 
     private static final class BackoffState {
         final int attempts;
         final long nextRetryAtMs;
+        final long updatedAtMs;
 
-        BackoffState(int attempts, long nextRetryAtMs) {
+        BackoffState(int attempts, long nextRetryAtMs, long updatedAtMs) {
             this.attempts = attempts;
             this.nextRetryAtMs = nextRetryAtMs;
+            this.updatedAtMs = updatedAtMs;
         }
     }
 
@@ -75,7 +86,8 @@ public final class McpHealthMonitor {
 
     /**
      * Schedules an asynchronous check of MCP server states and refreshes any
-     * non-interactive servers in ERROR state. Safe to invoke from any thread.
+     * non-interactive servers in ERROR state. Triggers arriving during an active
+     * run are queued and executed immediately after the active run finishes.
      */
     public static void triggerRecovery(Context context, boolean resetBackoff) {
         if (context == null) {
@@ -83,31 +95,109 @@ public final class McpHealthMonitor {
         }
         final Context appContext = context.getApplicationContext();
         final long now = SystemClock.elapsedRealtime();
-        if (!resetBackoff && (now - lastTriggerMs) < MIN_TRIGGER_GAP_MS) {
+        if (!resetBackoff && (now - lastTriggerMs) < MIN_TRIGGER_GAP_MS && !IN_FLIGHT.get()) {
             return;
         }
         if (CoreRuntimeState.serverUrl == null || CoreRuntimeState.csrfToken == null) {
             return;
         }
-        if (resetBackoff) {
-            BACKOFF.clear();
-        }
         lastTriggerMs = now;
+        if (resetBackoff) {
+            PENDING_RESET.set(true);
+        }
+        PENDING_RUN.set(true);
         if (!IN_FLIGHT.compareAndSet(false, true)) {
             return;
         }
         EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
+                drainQueue(appContext);
+            }
+        });
+    }
+
+    private static void drainQueue(Context appContext) {
+        try {
+            while (PENDING_RUN.getAndSet(false)) {
+                boolean doReset = PENDING_RESET.getAndSet(false);
+                if (doReset) {
+                    resetAllBackoff();
+                }
                 try {
                     runRecovery(appContext);
                 } catch (Throwable t) {
                     Log.w(TAG, "MCP recovery failed: " + t.getMessage());
-                } finally {
-                    IN_FLIGHT.set(false);
                 }
             }
-        });
+        } finally {
+            IN_FLIGHT.set(false);
+            // Guard against a trigger that set PENDING_RUN just before IN_FLIGHT cleared.
+            if (PENDING_RUN.get() && IN_FLIGHT.compareAndSet(false, true)) {
+                EXECUTOR.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        drainQueue(appContext);
+                    }
+                });
+            }
+        }
+    }
+
+    /**
+     * Atomically claims an exclusive refresh slot for {@code serverName} shared
+     * across both the native monitor and WebView monitor. Returns false if the
+     * server is already being refreshed or is inside its exponential backoff window.
+     */
+    public static boolean tryClaimRefresh(String serverName) {
+        if (serverName == null || serverName.isEmpty()) {
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        synchronized (STATE_LOCK) {
+            Long claimUntil = IN_FLIGHT_CLAIMS.get(serverName);
+            if (claimUntil != null && now < claimUntil.longValue()) {
+                return false;
+            }
+            BackoffState prev = BACKOFF.get(serverName);
+            if (prev != null && now < prev.nextRetryAtMs) {
+                return false;
+            }
+            int attempts = (prev == null) ? 1 : prev.attempts + 1;
+            int idx = Math.min(attempts - 1, BACKOFF_MS.length - 1);
+            BACKOFF.put(serverName, new BackoffState(attempts, now + BACKOFF_MS[idx], now));
+            IN_FLIGHT_CLAIMS.put(serverName, Long.valueOf(now + CLAIM_TTL_MS));
+            enforceMaxEntries();
+            return true;
+        }
+    }
+
+    /** Releases the in-flight refresh claim while keeping the recorded backoff deadline. */
+    public static void releaseRefresh(String serverName) {
+        if (serverName == null || serverName.isEmpty()) {
+            return;
+        }
+        synchronized (STATE_LOCK) {
+            IN_FLIGHT_CLAIMS.remove(serverName);
+        }
+    }
+
+    /** Clears backoff for a server once it reaches READY. */
+    public static void markServerReady(String serverName) {
+        if (serverName == null || serverName.isEmpty()) {
+            return;
+        }
+        synchronized (STATE_LOCK) {
+            BACKOFF.remove(serverName);
+            IN_FLIGHT_CLAIMS.remove(serverName);
+        }
+    }
+
+    /** Clears recorded backoff deadlines (e.g. on real network recovery) while keeping active claims. */
+    public static void resetAllBackoff() {
+        synchronized (STATE_LOCK) {
+            BACKOFF.clear();
+        }
     }
 
     private static void runRecovery(Context appContext) throws Exception {
@@ -118,7 +208,10 @@ public final class McpHealthMonitor {
             return;
         }
         if (generation != lastReadyGeneration) {
-            BACKOFF.clear();
+            synchronized (STATE_LOCK) {
+                BACKOFF.clear();
+                IN_FLIGHT_CLAIMS.clear();
+            }
             lastReadyGeneration = generation;
         }
 
@@ -129,40 +222,47 @@ public final class McpHealthMonitor {
         }
         SSLSocketFactory sslFactory = createPinnedSslFactory(expectedDigest);
 
-        WakeLockHolder.getShared().renewLease(appContext, RECOVERY_LEASE_MS);
         String baseUrl = "https://127.0.0.1:" + port + SERVICE_BASE;
+        WakeLockHolder.getShared().renewLease(appContext, RECOVERY_LEASE_MS);
         JSONObject statesResp = postRpc(sslFactory, baseUrl + "GetMcpServerStates", csrf, new JSONObject());
         if (statesResp == null) {
             return;
         }
         JSONArray states = statesResp.optJSONArray("states");
-        if (states == null || states.length() == 0) {
-            return;
+        long now = SystemClock.elapsedRealtime();
+        Set<String> seenServers = new HashSet<>();
+        List<String> toRefresh = new ArrayList<>();
+
+        if (states != null) {
+            for (int i = 0; i < states.length(); i++) {
+                JSONObject st = states.optJSONObject(i);
+                if (st == null) {
+                    continue;
+                }
+                String serverName = extractServerName(st);
+                if (serverName.isEmpty()) {
+                    continue;
+                }
+                seenServers.add(serverName);
+                Object rawStatus = st.opt("status");
+                if (isReadyStatus(rawStatus)) {
+                    markServerReady(serverName);
+                    continue;
+                }
+                if (isPendingStatus(rawStatus)) {
+                    // Keep existing backoff while pending so PENDING -> ERROR preserves cooldown.
+                    continue;
+                }
+                if (!isErrorStatus(rawStatus) || needsInteractiveAuth(st)) {
+                    continue;
+                }
+                if (shouldAttempt(serverName, now)) {
+                    toRefresh.add(serverName);
+                }
+            }
         }
 
-        long now = SystemClock.elapsedRealtime();
-        List<String> toRefresh = new ArrayList<>();
-        for (int i = 0; i < states.length(); i++) {
-            JSONObject st = states.optJSONObject(i);
-            if (st == null) {
-                continue;
-            }
-            String serverName = extractServerName(st);
-            if (serverName.isEmpty()) {
-                continue;
-            }
-            Object rawStatus = st.opt("status");
-            if (isReadyOrPending(rawStatus)) {
-                BACKOFF.remove(serverName);
-                continue;
-            }
-            if (!isErrorStatus(rawStatus) || needsInteractiveAuth(st)) {
-                continue;
-            }
-            if (shouldAttempt(serverName, now)) {
-                toRefresh.add(serverName);
-            }
-        }
+        pruneBackoff(seenServers, now);
 
         if (toRefresh.isEmpty()) {
             return;
@@ -170,7 +270,10 @@ public final class McpHealthMonitor {
 
         int refreshed = 0;
         for (String serverName : toRefresh) {
-            recordAttempt(serverName, SystemClock.elapsedRealtime());
+            if (!tryClaimRefresh(serverName)) {
+                continue;
+            }
+            WakeLockHolder.getShared().renewLease(appContext, RECOVERY_LEASE_MS);
             try {
                 JSONObject req = new JSONObject();
                 req.put("shallow", false);
@@ -179,12 +282,13 @@ public final class McpHealthMonitor {
                 refreshed++;
             } catch (Exception e) {
                 Log.w(TAG, "RefreshMcpServers failed for " + serverName + ": " + e.getMessage());
+            } finally {
+                releaseRefresh(serverName);
             }
         }
         if (refreshed > 0) {
             Log.i(TAG, "Refreshed " + refreshed + " errored MCP server(s)");
         }
-        pruneExpiredBackoff(now);
     }
 
     private static String extractServerName(JSONObject state) {
@@ -210,18 +314,20 @@ public final class McpHealthMonitor {
         return "3".equals(s) || "MCP_SERVER_STATUS_ERROR".equals(s) || "ERROR".equals(s);
     }
 
-    private static boolean isReadyOrPending(Object raw) {
+    private static boolean isReadyStatus(Object raw) {
         if (raw instanceof Number) {
-            int val = ((Number) raw).intValue();
-            return val == 1 || val == 2;
+            return ((Number) raw).intValue() == 2;
         }
         String s = raw == null ? "" : String.valueOf(raw);
-        return "1".equals(s)
-                || "2".equals(s)
-                || "MCP_SERVER_STATUS_PENDING".equals(s)
-                || "PENDING".equals(s)
-                || "MCP_SERVER_STATUS_READY".equals(s)
-                || "READY".equals(s);
+        return "2".equals(s) || "MCP_SERVER_STATUS_READY".equals(s) || "READY".equals(s);
+    }
+
+    private static boolean isPendingStatus(Object raw) {
+        if (raw instanceof Number) {
+            return ((Number) raw).intValue() == 1;
+        }
+        String s = raw == null ? "" : String.valueOf(raw);
+        return "1".equals(s) || "MCP_SERVER_STATUS_PENDING".equals(s) || "PENDING".equals(s);
     }
 
     private static boolean needsInteractiveAuth(JSONObject state) {
@@ -233,24 +339,52 @@ public final class McpHealthMonitor {
     }
 
     private static boolean shouldAttempt(String serverName, long now) {
-        BackoffState prev = BACKOFF.get(serverName);
-        return prev == null || now >= prev.nextRetryAtMs;
-    }
-
-    private static void recordAttempt(String serverName, long now) {
-        BackoffState prev = BACKOFF.get(serverName);
-        int attempts = (prev == null) ? 1 : prev.attempts + 1;
-        int idx = Math.min(attempts - 1, BACKOFF_MS.length - 1);
-        BACKOFF.put(serverName, new BackoffState(attempts, now + BACKOFF_MS[idx]));
-    }
-
-    private static void pruneExpiredBackoff(long now) {
-        Iterator<Map.Entry<String, BackoffState>> it = BACKOFF.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, BackoffState> entry = it.next();
-            if (now - entry.getValue().nextRetryAtMs > 600000L) {
-                it.remove();
+        synchronized (STATE_LOCK) {
+            Long claimUntil = IN_FLIGHT_CLAIMS.get(serverName);
+            if (claimUntil != null && now < claimUntil.longValue()) {
+                return false;
             }
+            BackoffState prev = BACKOFF.get(serverName);
+            return prev == null || now >= prev.nextRetryAtMs;
+        }
+    }
+
+    private static void pruneBackoff(Set<String> seenServers, long now) {
+        synchronized (STATE_LOCK) {
+            Iterator<Map.Entry<String, BackoffState>> it = BACKOFF.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, BackoffState> entry = it.next();
+                boolean removed = seenServers != null && !seenServers.contains(entry.getKey());
+                boolean expired = (now - entry.getValue().updatedAtMs) > MAX_BACKOFF_AGE_MS;
+                if (removed || expired) {
+                    it.remove();
+                }
+            }
+            Iterator<Map.Entry<String, Long>> claimIt = IN_FLIGHT_CLAIMS.entrySet().iterator();
+            while (claimIt.hasNext()) {
+                Map.Entry<String, Long> entry = claimIt.next();
+                if (now >= entry.getValue().longValue()) {
+                    claimIt.remove();
+                }
+            }
+            enforceMaxEntries();
+        }
+    }
+
+    private static void enforceMaxEntries() {
+        while (BACKOFF.size() > MAX_BACKOFF_ENTRIES) {
+            String oldestKey = null;
+            long oldestTs = Long.MAX_VALUE;
+            for (Map.Entry<String, BackoffState> entry : BACKOFF.entrySet()) {
+                if (entry.getValue().updatedAtMs < oldestTs) {
+                    oldestTs = entry.getValue().updatedAtMs;
+                    oldestKey = entry.getKey();
+                }
+            }
+            if (oldestKey == null) {
+                break;
+            }
+            BACKOFF.remove(oldestKey);
         }
     }
 

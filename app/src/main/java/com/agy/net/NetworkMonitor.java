@@ -83,8 +83,12 @@ public final class NetworkMonitor {
                             currentNetwork = network;
                             recovered = true;
                         } else {
+                            boolean handoff = (currentNetwork != null && !currentNetwork.equals(network));
                             ignoreInitialAvailable = false;
                             currentNetwork = network;
+                            if (handoff) {
+                                recovered = true;
+                            }
                         }
                     }
                     if (recovered) {
